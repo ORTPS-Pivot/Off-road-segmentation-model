@@ -4,3 +4,5 @@
 /Offroad_Segmentation_testImages
 /Offroad_Segmentation_Training_Dataset
 /data
+__pycache__/
+*.pyc

@@ -4,8 +4,12 @@ Converted from val_mask.ipynb
 Evaluates a trained segmentation head on validation data and saves predictions
 """
 
+import sys
+import os
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 import numpy as np
 from torch import nn
 import torch.nn.functional as F
@@ -13,9 +17,26 @@ import matplotlib.pyplot as plt
 import torchvision.transforms as transforms
 from PIL import Image
 import cv2
-import os
 import argparse
 from tqdm import tqdm
+
+from dataset import (
+    MaskDataset,
+    get_mask_transform,
+    convert_mask,
+    mask_to_color,
+    N_CLASSES,
+    CLASS_NAMES,
+    COLOR_PALETTE,
+    VALUE_MAP,
+    compute_iou,
+    compute_dice,
+    compute_pixel_accuracy,
+    value_map,
+    class_names,
+    n_classes,
+    color_palette
+)
 
 # Set matplotlib to non-interactive backend
 plt.switch_backend('Agg')
@@ -39,176 +60,6 @@ def save_image(img, filename):
 # ============================================================================
 # Mask Conversion
 # ============================================================================
-
-# Mapping from raw pixel values to new class IDs
-value_map = {
-    0: 0,        # background
-    100: 1,      # Trees
-    200: 2,      # Lush Bushes
-    300: 3,      # Dry Grass
-    500: 4,      # Dry Bushes
-    550: 5,      # Ground Clutter
-    700: 6,      # Logs
-    800: 7,      # Rocks
-    7100: 8,     # Landscape
-    10000: 9     # Sky
-}
-
-# Class names for visualization
-class_names = [
-    'Background', 'Trees', 'Lush Bushes', 'Dry Grass', 'Dry Bushes',
-    'Ground Clutter', 'Logs', 'Rocks', 'Landscape', 'Sky'
-]
-
-n_classes = len(value_map)
-
-# Color palette for visualization (10 distinct colors)
-color_palette = np.array([
-    [0, 0, 0],        # Background - black
-    [34, 139, 34],    # Trees - forest green
-    [0, 255, 0],      # Lush Bushes - lime
-    [210, 180, 140],  # Dry Grass - tan
-    [139, 90, 43],    # Dry Bushes - brown
-    [128, 128, 0],    # Ground Clutter - olive
-    [139, 69, 19],    # Logs - saddle brown
-    [128, 128, 128],  # Rocks - gray
-    [160, 82, 45],    # Landscape - sienna
-    [135, 206, 235],  # Sky - sky blue
-], dtype=np.uint8)
-
-
-def convert_mask(mask):
-    """Convert raw mask values to class IDs."""
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
-
-
-def mask_to_color(mask):
-    """Convert a class mask to a colored RGB image."""
-    h, w = mask.shape
-    color_mask = np.zeros((h, w, 3), dtype=np.uint8)
-    for class_id in range(n_classes):
-        color_mask[mask == class_id] = color_palette[class_id]
-    return color_mask
-
-
-# ============================================================================
-# Dataset
-# ============================================================================
-
-class MaskDataset(Dataset):
-    def __init__(self, data_dir, transform=None, mask_transform=None):
-        self.image_dir = os.path.join(data_dir, 'Color_Images')
-        self.masks_dir = os.path.join(data_dir, 'Segmentation')
-        self.transform = transform
-        self.mask_transform = mask_transform
-        self.data_ids = os.listdir(self.image_dir)
-
-    def __len__(self):
-        return len(self.data_ids)
-
-    def __getitem__(self, idx):
-        data_id = self.data_ids[idx]
-        img_path = os.path.join(self.image_dir, data_id)
-        # Both color images and masks are .png files with same name
-        mask_path = os.path.join(self.masks_dir, data_id)
-
-        image = Image.open(img_path).convert("RGB")
-        mask = Image.open(mask_path)
-        mask = convert_mask(mask)
-
-        if self.transform:
-            image = self.transform(image)
-            mask = self.mask_transform(mask) * 255
-
-        return image, mask, data_id
-
-
-# ============================================================================
-# Model: Segmentation Head (ConvNeXt-style) - Must match training
-# ============================================================================
-
-class SegmentationHeadConvNeXt(nn.Module):
-    def __init__(self, in_channels, out_channels, tokenW, tokenH):
-        super().__init__()
-        self.H, self.W = tokenH, tokenW
-
-        self.stem = nn.Sequential(
-            nn.Conv2d(in_channels, 128, kernel_size=7, padding=3),
-            nn.GELU()
-        )
-
-        self.block = nn.Sequential(
-            nn.Conv2d(128, 128, kernel_size=7, padding=3, groups=128),
-            nn.GELU(),
-            nn.Conv2d(128, 128, kernel_size=1),
-            nn.GELU(),
-        )
-
-        self.classifier = nn.Conv2d(128, out_channels, 1)
-
-    def forward(self, x):
-        B, N, C = x.shape
-        x = x.reshape(B, self.H, self.W, C).permute(0, 3, 1, 2)
-        x = self.stem(x)
-        x = self.block(x)
-        return self.classifier(x)
-
-
-# ============================================================================
-# Metrics
-# ============================================================================
-
-def compute_iou(pred, target, num_classes=10, ignore_index=255):
-    """Compute IoU for each class and return mean IoU."""
-    pred = torch.argmax(pred, dim=1)
-    pred, target = pred.view(-1), target.view(-1)
-
-    iou_per_class = []
-    for class_id in range(num_classes):
-        if class_id == ignore_index:
-            continue
-
-        pred_inds = pred == class_id
-        target_inds = target == class_id
-
-        intersection = (pred_inds & target_inds).sum().float()
-        union = (pred_inds | target_inds).sum().float()
-
-        if union == 0:
-            iou_per_class.append(float('nan'))
-        else:
-            iou_per_class.append((intersection / union).cpu().numpy())
-
-    return np.nanmean(iou_per_class), iou_per_class
-
-
-def compute_dice(pred, target, num_classes=10, smooth=1e-6):
-    """Compute Dice coefficient (F1 Score) per class and return mean Dice Score."""
-    pred = torch.argmax(pred, dim=1)
-    pred, target = pred.view(-1), target.view(-1)
-
-    dice_per_class = []
-    for class_id in range(num_classes):
-        pred_inds = pred == class_id
-        target_inds = target == class_id
-
-        intersection = (pred_inds & target_inds).sum().float()
-        dice_score = (2. * intersection + smooth) / (pred_inds.sum().float() + target_inds.sum().float() + smooth)
-
-        dice_per_class.append(dice_score.cpu().numpy())
-
-    return np.mean(dice_per_class), dice_per_class
-
-
-def compute_pixel_accuracy(pred, target):
-    """Compute pixel accuracy."""
-    pred_classes = torch.argmax(pred, dim=1)
-    return (pred_classes == target).float().mean().cpu().numpy()
-
 
 # ============================================================================
 # Visualization Functions
@@ -330,14 +181,11 @@ def main():
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
 
-    mask_transform = transforms.Compose([
-        transforms.Resize((h, w)),
-        transforms.ToTensor(),
-    ])
+    mask_transform = get_mask_transform((h, w))
 
     # Create dataset
     print(f"Loading dataset from {args.data_dir}...")
-    valset = MaskDataset(data_dir=args.data_dir, transform=transform, mask_transform=mask_transform)
+    valset = MaskDataset(data_dir=args.data_dir, transform=transform, mask_transform=mask_transform, return_id=True)
     val_loader = DataLoader(valset, batch_size=args.batch_size, shuffle=False)
     print(f"Loaded {len(valset)} samples")
 
