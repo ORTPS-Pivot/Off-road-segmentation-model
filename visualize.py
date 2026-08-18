@@ -2,6 +2,10 @@ import cv2
 import numpy as np
 import os
 from pathlib import Path
+import sys
+
+sys.path.append(os.path.abspath(os.path.dirname(__file__)))
+from dataset import VALUE_MAP, COLOR_PALETTE
 
 # Input folder containing image files
 input_folder = " " 
@@ -38,11 +42,14 @@ for image_file in sorted(image_files):
     # Create colorized image
     im2 = np.zeros((im.shape[0], im.shape[1], 3), dtype=np.uint8)
     
-    # Assign colors to each unique value (reuse existing colors if already assigned)
+    # Assign colors to each unique value (use dataset taxonomy if known)
     for v in u:
         if v not in color_map:
-            # Generate new random color for this value
-            color_map[v] = np.random.randint(0, 255, (3,), dtype=np.uint8)
+            if v in VALUE_MAP:
+                color_map[v] = COLOR_PALETTE[VALUE_MAP[v]]
+            else:
+                # Generate new random color for this value
+                color_map[v] = np.random.randint(0, 255, (3,), dtype=np.uint8)
         im2[im == v] = color_map[v]
     
     # Save the colorized image

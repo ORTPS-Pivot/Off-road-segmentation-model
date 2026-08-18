@@ -7,7 +7,7 @@ import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 import numpy as np
 from torch import nn
 import torch.nn.functional as F
@@ -17,76 +17,17 @@ import cv2
 from tqdm import tqdm
 from torch.amp import autocast, GradScaler
 
-
-# ======================================================================
-# Mask Conversion
-# ======================================================================
-
-value_map = {
-0:0,
-100:1,
-200:2,
-300:3,
-500:4,
-550:5,
-600:6,
-700:7,
-800:8,
-7100:9,
-10000:10
-}
-
-n_classes = len(value_map)
-
-def convert_mask(mask):
-
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr,dtype=np.uint8)
-
-    for raw_value,new_value in value_map.items():
-        new_arr[arr==raw_value] = new_value
-
-    return Image.fromarray(new_arr)
-
-
-# ======================================================================
-# Dataset
-# ======================================================================
-
-class MaskDataset(Dataset):
-
-    def __init__(self,data_dir,transform=None,mask_transform=None):
-
-        self.image_dir = os.path.join(data_dir,"Color_Images")
-        self.mask_dir = os.path.join(data_dir,"Segmentation")
-
-        self.transform = transform
-        self.mask_transform = mask_transform
-
-        self.data_ids = os.listdir(self.image_dir)
-
-    def __len__(self):
-        return len(self.data_ids)
-
-    def __getitem__(self,idx):
-
-        name = self.data_ids[idx]
-
-        img_path = os.path.join(self.image_dir,name)
-        mask_path = os.path.join(self.mask_dir,name)
-
-        image = Image.open(img_path).convert("RGB")
-        mask = Image.open(mask_path)
-
-        mask = convert_mask(mask)
-
-        if self.transform:
-            image = self.transform(image)
-
-        if self.mask_transform:
-            mask = self.mask_transform(mask)*255
-
-        return image,mask
+from dataset import (
+    MaskDataset,
+    convert_mask,
+    get_mask_transform,
+    N_CLASSES,
+    VALUE_MAP,
+    compute_iou,
+    compute_pixel_accuracy,
+    value_map,
+    n_classes
+)
 
 
 # ======================================================================
@@ -129,41 +70,6 @@ class SegmentationHeadConvNeXt(nn.Module):
 
 
 # ======================================================================
-# Metrics
-# ======================================================================
-
-def compute_iou(pred,target,num_classes=n_classes):
-
-    pred = torch.argmax(pred,dim=1)
-    pred = pred.view(-1)
-    target = target.view(-1)
-
-    ious = []
-
-    for c in range(num_classes):
-
-        pred_inds = pred==c
-        target_inds = target==c
-
-        intersection = (pred_inds & target_inds).sum().float()
-        union = (pred_inds | target_inds).sum().float()
-
-        if union==0:
-            ious.append(float("nan"))
-        else:
-            ious.append((intersection/union).cpu().numpy())
-
-    return np.nanmean(ious)
-
-
-def compute_pixel_accuracy(pred,target):
-
-    pred = torch.argmax(pred,dim=1)
-
-    return (pred==target).float().mean().cpu().numpy()
-
-
-# ======================================================================
 # Training
 # ======================================================================
 
@@ -193,13 +99,10 @@ def main():
         transforms.Normalize([0.485,0.456,0.406],[0.229,0.224,0.225])
     ])
 
-    mask_transform = transforms.Compose([
-        transforms.Resize((h,w),interpolation=transforms.InterpolationMode.NEAREST),
-        transforms.ToTensor()
-    ])
+    mask_transform = get_mask_transform((h, w))
 
-    trainset = MaskDataset(train_dir,transform,mask_transform)
-    valset = MaskDataset(val_dir,transform,mask_transform)
+    trainset = MaskDataset(train_dir, transform, mask_transform)
+    valset = MaskDataset(val_dir, transform, mask_transform)
 
     train_loader = DataLoader(trainset,batch_size=batch_size,shuffle=True,
                               num_workers=2,pin_memory=True)
@@ -320,8 +223,9 @@ def main():
 
                 val_losses.append(loss.item())
 
-                val_ious.append(compute_iou(outputs,labels))
-                val_accs.append(compute_pixel_accuracy(outputs,labels))
+                iou_mean, _ = compute_iou(outputs, labels)
+                val_ious.append(iou_mean)
+                val_accs.append(compute_pixel_accuracy(outputs, labels))
 
         train_loss = np.mean(train_losses)
         val_loss = np.mean(val_losses)

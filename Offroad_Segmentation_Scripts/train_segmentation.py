@@ -4,8 +4,12 @@ Converted from train_mask.ipynb
 Trains a segmentation head on top of DINOv2 backbone
 """
 
+import sys
+import os
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 import numpy as np
 from torch import nn
 import torch.nn.functional as F
@@ -14,9 +18,21 @@ import torch.optim as optim
 import torchvision.transforms as transforms
 from PIL import Image
 import cv2
-import os
 import torchvision
 from tqdm import tqdm
+
+from dataset import (
+    MaskDataset,
+    get_mask_transform,
+    convert_mask,
+    N_CLASSES,
+    VALUE_MAP,
+    compute_iou,
+    compute_dice,
+    compute_pixel_accuracy,
+    value_map,
+    n_classes
+)
 
 # Set matplotlib to non-interactive backend
 plt.switch_backend('Agg')
@@ -40,147 +56,7 @@ def save_image(img, filename):
 # Mask Conversion
 # ============================================================================
 
-# Mapping from raw pixel values to new class IDs
-value_map = {
-    0: 0,        # background
-    100: 1,      # Trees
-    200: 2,      # Lush Bushes
-    300: 3,      # Dry Grass
-    500: 4,      # Dry Bushes
-    550: 5,      # Ground Clutter
-    700: 6,      # Logs
-    800: 7,      # Rocks
-    7100: 8,     # Landscape
-    10000: 9     # Sky
-}
-n_classes = len(value_map)
-
-
-def convert_mask(mask):
-    """Convert raw mask values to class IDs."""
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
-
-
-# ============================================================================
-# Dataset
-# ============================================================================
-
-class MaskDataset(Dataset):
-    def __init__(self, data_dir, transform=None, mask_transform=None):
-        self.image_dir = os.path.join(data_dir, 'Color_Images')
-        self.masks_dir = os.path.join(data_dir, 'Segmentation')
-        self.transform = transform
-        self.mask_transform = mask_transform
-        self.data_ids = os.listdir(self.image_dir)
-
-    def __len__(self):
-        return len(self.data_ids)
-
-    def __getitem__(self, idx):
-        data_id = self.data_ids[idx]
-        img_path = os.path.join(self.image_dir, data_id)
-        # Both color images and masks are .png files with same name
-        mask_path = os.path.join(self.masks_dir, data_id)
-
-        image = Image.open(img_path).convert("RGB")
-        mask = Image.open(mask_path)
-        mask = convert_mask(mask)
-
-        if self.transform:
-            image = self.transform(image)
-            mask = self.mask_transform(mask) * 255
-
-        return image, mask
-
-
-# ============================================================================
-# Model: Segmentation Head (ConvNeXt-style)
-# ============================================================================
-
-class SegmentationHeadConvNeXt(nn.Module):
-    def __init__(self, in_channels, out_channels, tokenW, tokenH):
-        super().__init__()
-        self.H, self.W = tokenH, tokenW
-
-        self.stem = nn.Sequential(
-            nn.Conv2d(in_channels, 128, kernel_size=7, padding=3),
-            nn.GELU()
-        )
-
-        self.block = nn.Sequential(
-            nn.Conv2d(128, 128, kernel_size=7, padding=3, groups=128),
-            nn.GELU(),
-            nn.Conv2d(128, 128, kernel_size=1),
-            nn.GELU(),
-        )
-
-        self.classifier = nn.Conv2d(128, out_channels, 1)
-
-    def forward(self, x):
-        B, N, C = x.shape
-        x = x.reshape(B, self.H, self.W, C).permute(0, 3, 1, 2)
-        x = self.stem(x)
-        x = self.block(x)
-        return self.classifier(x)
-
-
-# ============================================================================
-# Metrics
-# ============================================================================
-
-def compute_iou(pred, target, num_classes=10, ignore_index=255):
-    """Compute IoU for each class and return mean IoU."""
-    pred = torch.argmax(pred, dim=1)
-    pred, target = pred.view(-1), target.view(-1)
-
-    iou_per_class = []
-    for class_id in range(num_classes):
-        if class_id == ignore_index:
-            continue
-
-        pred_inds = pred == class_id
-        target_inds = target == class_id
-
-        intersection = (pred_inds & target_inds).sum().float()
-        union = (pred_inds | target_inds).sum().float()
-
-        if union == 0:
-            iou_per_class.append(float('nan'))
-        else:
-            iou_per_class.append((intersection / union).cpu().numpy())
-
-    return np.nanmean(iou_per_class)
-
-
-def compute_dice(pred, target, num_classes=10, smooth=1e-6):
-    """Compute Dice coefficient (F1 Score) per class and return mean Dice Score."""
-    pred = torch.argmax(pred, dim=1)
-    pred, target = pred.view(-1), target.view(-1)
-
-    dice_per_class = []
-    for class_id in range(num_classes):
-        pred_inds = pred == class_id
-        target_inds = target == class_id
-
-        intersection = (pred_inds & target_inds).sum().float()
-        dice_score = (2. * intersection + smooth) / (pred_inds.sum().float() + target_inds.sum().float() + smooth)
-
-        dice_per_class.append(dice_score.cpu().numpy())
-
-    return np.mean(dice_per_class)
-
-
-def compute_pixel_accuracy(pred, target):
-    """Compute pixel accuracy."""
-    pred_classes = torch.argmax(pred, dim=1)
-    return (pred_classes == target).float().mean().cpu().numpy()
-
-
-def evaluate_metrics(model, backbone, data_loader, device, num_classes=10, show_progress=True):
+def evaluate_metrics(model, backbone, data_loader, device, num_classes=N_CLASSES, show_progress=True):
     """Evaluate all metrics on a dataset."""
     iou_scores = []
     dice_scores = []
@@ -198,8 +74,8 @@ def evaluate_metrics(model, backbone, data_loader, device, num_classes=10, show_
 
             labels = labels.squeeze(dim=1).long()
 
-            iou = compute_iou(outputs, labels, num_classes=num_classes)
-            dice = compute_dice(outputs, labels, num_classes=num_classes)
+            iou, _ = compute_iou(outputs, labels, num_classes=num_classes)
+            dice, _ = compute_dice(outputs, labels, num_classes=num_classes)
             pixel_acc = compute_pixel_accuracy(outputs, labels)
 
             iou_scores.append(iou)
@@ -207,7 +83,7 @@ def evaluate_metrics(model, backbone, data_loader, device, num_classes=10, show_
             pixel_accuracies.append(pixel_acc)
 
     model.train()
-    return np.mean(iou_scores), np.mean(dice_scores), np.mean(pixel_accuracies)
+    return np.nanmean(iou_scores), np.nanmean(dice_scores), np.nanmean(pixel_accuracies)
 
 
 # ============================================================================
@@ -416,10 +292,7 @@ def main():
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
 
-    mask_transform = transforms.Compose([
-        transforms.Resize((h, w)),
-        transforms.ToTensor(),
-    ])
+    mask_transform = get_mask_transform((h, w))
 
     # Dataset paths (relative to script location)
     data_dir = os.path.join(script_dir, '..', 'Offroad_Segmentation_Training_Dataset', 'train')

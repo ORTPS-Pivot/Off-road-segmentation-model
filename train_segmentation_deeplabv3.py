@@ -3,7 +3,7 @@ DeepLabV3 Training Script for Offroad Segmentation
 """
 
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 import torchvision.transforms as transforms
 import torchvision
 import torch.nn as nn
@@ -14,116 +14,18 @@ from PIL import Image
 import os
 from tqdm import tqdm
 
+from dataset import (
+    MaskDataset,
+    convert_mask,
+    get_mask_transform,
+    N_CLASSES,
+    compute_iou,
+    compute_pixel_accuracy,
+    value_map,
+    n_classes
+)
+
 plt.switch_backend("Agg")
-
-# ======================================
-# CLASS DEFINITIONS
-# ======================================
-
-value_map = {
-0:0,
-100:1,
-200:2,
-300:3,
-500:4,
-550:5,
-600:6,
-700:7,
-800:8,
-7100:9,
-10000:10
-}
-
-n_classes = len(value_map)
-
-# ======================================
-# MASK CONVERSION
-# ======================================
-
-def convert_mask(mask):
-
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr,dtype=np.uint8)
-
-    for raw,new in value_map.items():
-        new_arr[arr==raw] = new
-
-    return Image.fromarray(new_arr)
-
-# ======================================
-# DATASET
-# ======================================
-
-class MaskDataset(Dataset):
-
-    def __init__(self,data_dir,transform=None,mask_transform=None):
-
-        self.image_dir = os.path.join(data_dir,"Color_Images")
-        self.mask_dir = os.path.join(data_dir,"Segmentation")
-
-        self.transform = transform
-        self.mask_transform = mask_transform
-
-        self.ids = os.listdir(self.image_dir)
-
-    def __len__(self):
-        return len(self.ids)
-
-    def __getitem__(self,idx):
-
-        name = self.ids[idx]
-
-        img = Image.open(
-            os.path.join(self.image_dir,name)
-        ).convert("RGB")
-
-        mask = Image.open(
-            os.path.join(self.mask_dir,name)
-        )
-
-        mask = convert_mask(mask)
-
-        if self.transform:
-            img = self.transform(img)
-
-        if self.mask_transform:
-            mask = self.mask_transform(mask)*255
-
-        return img,mask
-
-# ======================================
-# METRICS
-# ======================================
-
-def compute_iou(pred,target):
-
-    pred = torch.argmax(pred,dim=1)
-    pred = pred.view(-1)
-    target = target.view(-1)
-
-    ious = []
-
-    for c in range(n_classes):
-
-        p = pred==c
-        t = target==c
-
-        intersection = (p & t).sum().float()
-        union = (p | t).sum().float()
-
-        if union==0:
-            ious.append(float("nan"))
-        else:
-            ious.append((intersection/union).cpu().numpy())
-
-    return np.nanmean(ious)
-
-
-def compute_pixel_accuracy(pred,target):
-
-    pred = torch.argmax(pred,dim=1)
-
-    return (pred==target).float().mean().cpu().numpy()
 
 # ======================================
 # REPORT GENERATION
@@ -203,10 +105,7 @@ def main():
         transforms.ToTensor()
     ])
 
-    mask_transform = transforms.Compose([
-        transforms.Resize((h,w),interpolation=transforms.InterpolationMode.NEAREST),
-        transforms.ToTensor()
-    ])
+    mask_transform = get_mask_transform((h, w))
 
     trainset = MaskDataset(train_dir,transform,mask_transform)
     valset = MaskDataset(val_dir,transform,mask_transform)
@@ -304,8 +203,8 @@ def main():
 
                 val_losses.append(loss.item())
 
-                iou = compute_iou(outputs,masks)
-                acc = compute_pixel_accuracy(outputs,masks)
+                iou, _ = compute_iou(outputs, masks)
+                acc = compute_pixel_accuracy(outputs, masks)
 
                 ious.append(iou)
                 accs.append(acc)
