@@ -22,3 +22,11 @@ dependencies = [
 dev = [
     "pytest"
 ]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["offroad_segmentation*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
