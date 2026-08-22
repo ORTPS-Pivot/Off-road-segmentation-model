@@ -4,3 +4,10 @@
 /Offroad_Segmentation_testImages
 /Offroad_Segmentation_Training_Dataset
 /data
+__pycache__/
+*.egg-info/
+.pytest_cache/
+predictions/
+train_stats/
+deeplab_predictions/
+deeplab_training/

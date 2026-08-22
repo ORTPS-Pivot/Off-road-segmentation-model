@@ -1,0 +1,73 @@
+# DeepLabV3 Configuration for Off-Road Terrain Perception Pipeline
+
+dataset:
+  train_dir: "Offroad_Segmentation_Training_Dataset/train"
+  val_dir: "Offroad_Segmentation_Training_Dataset/val"
+  test_dir: "Offroad_Segmentation_testImages"
+
+taxonomy:
+  num_classes: 11
+  class_names:
+    - "Background"
+    - "Trees"
+    - "Lush Bushes"
+    - "Dry Grass"
+    - "Dry Bushes"
+    - "Ground Clutter"
+    - "Flowers"
+    - "Logs"
+    - "Rocks"
+    - "Landscape"
+    - "Sky"
+  raw_value_map:
+    0: 0
+    100: 1
+    200: 2
+    300: 3
+    500: 4
+    550: 5
+    600: 6
+    700: 7
+    800: 8
+    7100: 9
+    10000: 10
+  color_palette:
+    - [0, 0, 0]
+    - [34, 139, 34]
+    - [0, 255, 0]
+    - [210, 180, 140]
+    - [139, 90, 43]
+    - [128, 128, 0]
+    - [255, 0, 255]
+    - [139, 69, 19]
+    - [128, 128, 128]
+    - [160, 82, 45]
+    - [135, 206, 235]
+
+spatial:
+  input_width: 640
+  input_height: 360
+  patch_size: 1
+
+model:
+  arch: "deeplabv3"
+  backbone: "deeplabv3_resnet50"
+  checkpoint_path: "deeplab_training/best_model.pth"
+
+training:
+  batch_size: 4
+  epochs: 40
+  learning_rate: 0.0001
+  optimizer: "AdamW"
+  momentum: 0.9
+  loss_type: "CrossEntropyLoss"
+  class_weights: [0.5, 2.0, 1.8, 1.0, 2.5, 1.8, 2.0, 6.0, 3.0, 0.6, 0.4]
+  use_amp: false
+  num_workers: 2
+
+output:
+  output_dir: "deeplab_predictions"
+  masks_dir: "deeplab_predictions/masks"
+  masks_color_dir: "deeplab_predictions/masks_color"
+  overlay_dir: "deeplab_predictions/overlay"
+  reports_dir: "deeplab_training"

@@ -1,0 +1,74 @@
+# Default Configuration for Off-Road Terrain Perception Pipeline
+
+dataset:
+  train_dir: "Offroad_Segmentation_Training_Dataset/train"
+  val_dir: "Offroad_Segmentation_Training_Dataset/val"
+  test_dir: "Offroad_Segmentation_testImages"
+
+taxonomy:
+  num_classes: 11
+  class_names:
+    - "Background"
+    - "Trees"
+    - "Lush Bushes"
+    - "Dry Grass"
+    - "Dry Bushes"
+    - "Ground Clutter"
+    - "Flowers"
+    - "Logs"
+    - "Rocks"
+    - "Landscape"
+    - "Sky"
+  raw_value_map:
+    0: 0
+    100: 1
+    200: 2
+    300: 3
+    500: 4
+    550: 5
+    600: 6
+    700: 7
+    800: 8
+    7100: 9
+    10000: 10
+  color_palette:
+    - [0, 0, 0]          # Background - Black
+    - [34, 139, 34]      # Trees - Forest Green
+    - [0, 255, 0]        # Lush Bushes - Lime
+    - [210, 180, 140]    # Dry Grass - Tan
+    - [139, 90, 43]      # Dry Bushes - Brown
+    - [128, 128, 0]      # Ground Clutter - Olive
+    - [255, 0, 255]      # Flowers - Magenta
+    - [139, 69, 19]      # Logs - Saddle Brown
+    - [128, 128, 128]    # Rocks - Gray
+    - [160, 82, 45]      # Landscape - Sienna
+    - [135, 206, 235]    # Sky - Sky Blue
+
+spatial:
+  input_width: 476
+  input_height: 266
+  patch_size: 14
+
+model:
+  arch: "dinov2_convnext"
+  backbone: "dinov2_vits14"
+  repo_or_dir: "facebookresearch/dinov2"
+  checkpoint_path: "segmentation_head.pth"
+
+training:
+  batch_size: 2
+  epochs: 20
+  learning_rate: 0.0001
+  optimizer: "AdamW"
+  momentum: 0.9
+  loss_type: "CrossEntropyLoss"
+  class_weights: [0.5, 2.0, 1.8, 1.0, 2.5, 1.8, 2.0, 6.0, 3.0, 0.6, 0.4]
+  use_amp: true
+  num_workers: 2
+
+output:
+  output_dir: "predictions"
+  masks_dir: "predictions/masks"
+  masks_color_dir: "predictions/masks_color"
+  overlay_dir: "predictions/overlay"
+  reports_dir: "train_stats"
