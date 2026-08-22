@@ -36,63 +36,26 @@ def save_image(img, filename):
     cv2.imwrite(filename, img[:, :, ::-1])
 
 
-# ============================================================================
-# Mask Conversion
-# ============================================================================
+from offroad_segmentation import (
+    VALUE_MAP,
+    CLASS_NAMES,
+    N_CLASSES,
+    COLOR_PALETTE,
+    convert_mask,
+    mask_to_color,
+    MaskDataset,
+    SegmentationHeadConvNeXt,
+    compute_iou,
+    compute_pixel_accuracy,
+    draw_labels,
+    build_dashboard,
+)
 
-# Mapping from raw pixel values to new class IDs
-value_map = {
-    0: 0,        # background
-    100: 1,      # Trees
-    200: 2,      # Lush Bushes
-    300: 3,      # Dry Grass
-    500: 4,      # Dry Bushes
-    550: 5,      # Ground Clutter
-    700: 6,      # Logs
-    800: 7,      # Rocks
-    7100: 8,     # Landscape
-    10000: 9     # Sky
-}
+value_map = VALUE_MAP
+class_names = CLASS_NAMES
+n_classes = N_CLASSES
+color_palette = COLOR_PALETTE
 
-# Class names for visualization
-class_names = [
-    'Background', 'Trees', 'Lush Bushes', 'Dry Grass', 'Dry Bushes',
-    'Ground Clutter', 'Logs', 'Rocks', 'Landscape', 'Sky'
-]
-
-n_classes = len(value_map)
-
-# Color palette for visualization (10 distinct colors)
-color_palette = np.array([
-    [0, 0, 0],        # Background - black
-    [34, 139, 34],    # Trees - forest green
-    [0, 255, 0],      # Lush Bushes - lime
-    [210, 180, 140],  # Dry Grass - tan
-    [139, 90, 43],    # Dry Bushes - brown
-    [128, 128, 0],    # Ground Clutter - olive
-    [139, 69, 19],    # Logs - saddle brown
-    [128, 128, 128],  # Rocks - gray
-    [160, 82, 45],    # Landscape - sienna
-    [135, 206, 235],  # Sky - sky blue
-], dtype=np.uint8)
-
-
-def convert_mask(mask):
-    """Convert raw mask values to class IDs."""
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
-
-
-def mask_to_color(mask):
-    """Convert a class mask to a colored RGB image."""
-    h, w = mask.shape
-    color_mask = np.zeros((h, w, 3), dtype=np.uint8)
-    for class_id in range(n_classes):
-        color_mask[mask == class_id] = color_palette[class_id]
-    return color_mask
 
 
 # ============================================================================

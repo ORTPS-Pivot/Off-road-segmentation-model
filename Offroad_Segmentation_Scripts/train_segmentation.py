@@ -36,96 +36,19 @@ def save_image(img, filename):
     cv2.imwrite(filename, img[:, :, ::-1])
 
 
-# ============================================================================
-# Mask Conversion
-# ============================================================================
+from offroad_segmentation import (
+    VALUE_MAP,
+    N_CLASSES,
+    convert_mask,
+    MaskDataset,
+    SegmentationHeadConvNeXt,
+    compute_iou,
+    compute_pixel_accuracy,
+)
 
-# Mapping from raw pixel values to new class IDs
-value_map = {
-    0: 0,        # background
-    100: 1,      # Trees
-    200: 2,      # Lush Bushes
-    300: 3,      # Dry Grass
-    500: 4,      # Dry Bushes
-    550: 5,      # Ground Clutter
-    700: 6,      # Logs
-    800: 7,      # Rocks
-    7100: 8,     # Landscape
-    10000: 9     # Sky
-}
-n_classes = len(value_map)
+value_map = VALUE_MAP
+n_classes = N_CLASSES
 
-
-def convert_mask(mask):
-    """Convert raw mask values to class IDs."""
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
-
-
-# ============================================================================
-# Dataset
-# ============================================================================
-
-class MaskDataset(Dataset):
-    def __init__(self, data_dir, transform=None, mask_transform=None):
-        self.image_dir = os.path.join(data_dir, 'Color_Images')
-        self.masks_dir = os.path.join(data_dir, 'Segmentation')
-        self.transform = transform
-        self.mask_transform = mask_transform
-        self.data_ids = os.listdir(self.image_dir)
-
-    def __len__(self):
-        return len(self.data_ids)
-
-    def __getitem__(self, idx):
-        data_id = self.data_ids[idx]
-        img_path = os.path.join(self.image_dir, data_id)
-        # Both color images and masks are .png files with same name
-        mask_path = os.path.join(self.masks_dir, data_id)
-
-        image = Image.open(img_path).convert("RGB")
-        mask = Image.open(mask_path)
-        mask = convert_mask(mask)
-
-        if self.transform:
-            image = self.transform(image)
-            mask = self.mask_transform(mask) * 255
-
-        return image, mask
-
-
-# ============================================================================
-# Model: Segmentation Head (ConvNeXt-style)
-# ============================================================================
-
-class SegmentationHeadConvNeXt(nn.Module):
-    def __init__(self, in_channels, out_channels, tokenW, tokenH):
-        super().__init__()
-        self.H, self.W = tokenH, tokenW
-
-        self.stem = nn.Sequential(
-            nn.Conv2d(in_channels, 128, kernel_size=7, padding=3),
-            nn.GELU()
-        )
-
-        self.block = nn.Sequential(
-            nn.Conv2d(128, 128, kernel_size=7, padding=3, groups=128),
-            nn.GELU(),
-            nn.Conv2d(128, 128, kernel_size=1),
-            nn.GELU(),
-        )
-
-        self.classifier = nn.Conv2d(128, out_channels, 1)
-
-    def forward(self, x):
-        B, N, C = x.shape
-        x = x.reshape(B, self.H, self.W, C).permute(0, 3, 1, 2)
-        x = self.stem(x)
-        x = self.block(x)
-        return self.classifier(x)
 
 
 # ============================================================================

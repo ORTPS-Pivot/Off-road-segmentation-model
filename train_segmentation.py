@@ -7,160 +7,28 @@ import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 import numpy as np
 from torch import nn
 import torch.nn.functional as F
 import torchvision.transforms as transforms
 from PIL import Image
-import cv2
 from tqdm import tqdm
 from torch.amp import autocast, GradScaler
 
+from offroad_segmentation import (
+    VALUE_MAP,
+    N_CLASSES,
+    convert_mask,
+    MaskDataset,
+    SegmentationHeadConvNeXt,
+    compute_iou,
+    compute_pixel_accuracy,
+)
 
-# ======================================================================
-# Mask Conversion
-# ======================================================================
+value_map = VALUE_MAP
+n_classes = N_CLASSES
 
-value_map = {
-0:0,
-100:1,
-200:2,
-300:3,
-500:4,
-550:5,
-600:6,
-700:7,
-800:8,
-7100:9,
-10000:10
-}
-
-n_classes = len(value_map)
-
-def convert_mask(mask):
-
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr,dtype=np.uint8)
-
-    for raw_value,new_value in value_map.items():
-        new_arr[arr==raw_value] = new_value
-
-    return Image.fromarray(new_arr)
-
-
-# ======================================================================
-# Dataset
-# ======================================================================
-
-class MaskDataset(Dataset):
-
-    def __init__(self,data_dir,transform=None,mask_transform=None):
-
-        self.image_dir = os.path.join(data_dir,"Color_Images")
-        self.mask_dir = os.path.join(data_dir,"Segmentation")
-
-        self.transform = transform
-        self.mask_transform = mask_transform
-
-        self.data_ids = os.listdir(self.image_dir)
-
-    def __len__(self):
-        return len(self.data_ids)
-
-    def __getitem__(self,idx):
-
-        name = self.data_ids[idx]
-
-        img_path = os.path.join(self.image_dir,name)
-        mask_path = os.path.join(self.mask_dir,name)
-
-        image = Image.open(img_path).convert("RGB")
-        mask = Image.open(mask_path)
-
-        mask = convert_mask(mask)
-
-        if self.transform:
-            image = self.transform(image)
-
-        if self.mask_transform:
-            mask = self.mask_transform(mask)*255
-
-        return image,mask
-
-
-# ======================================================================
-# Segmentation Head
-# ======================================================================
-
-class SegmentationHeadConvNeXt(nn.Module):
-
-    def __init__(self,in_channels,out_channels,tokenW,tokenH):
-
-        super().__init__()
-
-        self.H = tokenH
-        self.W = tokenW
-
-        self.stem = nn.Sequential(
-            nn.Conv2d(in_channels,128,7,padding=3),
-            nn.GELU()
-        )
-
-        self.block = nn.Sequential(
-            nn.Conv2d(128,128,7,padding=3,groups=128),
-            nn.GELU(),
-            nn.Conv2d(128,128,1),
-            nn.GELU()
-        )
-
-        self.classifier = nn.Conv2d(128,out_channels,1)
-
-    def forward(self,x):
-
-        B,N,C = x.shape
-
-        x = x.reshape(B,self.H,self.W,C).permute(0,3,1,2)
-
-        x = self.stem(x)
-        x = self.block(x)
-
-        return self.classifier(x)
-
-
-# ======================================================================
-# Metrics
-# ======================================================================
-
-def compute_iou(pred,target,num_classes=n_classes):
-
-    pred = torch.argmax(pred,dim=1)
-    pred = pred.view(-1)
-    target = target.view(-1)
-
-    ious = []
-
-    for c in range(num_classes):
-
-        pred_inds = pred==c
-        target_inds = target==c
-
-        intersection = (pred_inds & target_inds).sum().float()
-        union = (pred_inds | target_inds).sum().float()
-
-        if union==0:
-            ious.append(float("nan"))
-        else:
-            ious.append((intersection/union).cpu().numpy())
-
-    return np.nanmean(ious)
-
-
-def compute_pixel_accuracy(pred,target):
-
-    pred = torch.argmax(pred,dim=1)
-
-    return (pred==target).float().mean().cpu().numpy()
 
 
 # ======================================================================
