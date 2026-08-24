@@ -191,7 +191,7 @@ class MaskDataset(Dataset):
         self.transform = transform
         self.mask_transform = mask_transform
 
-        self.ids = os.listdir(self.image_dir)
+        self.ids = os.listdir(self.image_dir) if os.path.exists(self.image_dir) else []
 
     def __len__(self):
         return len(self.ids)
@@ -212,7 +212,14 @@ class MaskDataset(Dataset):
             image = self.transform(image)
 
         if self.mask_transform:
-            mask = self.mask_transform(mask)*255
+            mask = self.mask_transform(mask)
+
+        if isinstance(mask, Image.Image):
+            mask = torch.from_numpy(np.array(mask, dtype=np.int64))
+        elif isinstance(mask, torch.Tensor):
+            mask = mask.long()
+        else:
+            mask = torch.tensor(np.array(mask), dtype=torch.long)
 
         return image,mask,name
 
@@ -257,38 +264,78 @@ class SegmentationHeadConvNeXt(nn.Module):
 
 
 # =========================================================
-# METRICS
+# METRICS & GLOBAL EVALUATOR
 # =========================================================
+
+class Evaluator:
+
+    def __init__(self, num_classes=n_classes):
+        self.num_classes = num_classes
+        self.reset()
+
+    def reset(self):
+        self.total_intersection = torch.zeros(self.num_classes, dtype=torch.int64)
+        self.total_union = torch.zeros(self.num_classes, dtype=torch.int64)
+        self.total_correct = 0
+        self.total_pixels = 0
+
+    def update(self, pred, target):
+        if pred.ndim == 4:
+            pred_cls = torch.argmax(pred, dim=1)
+        else:
+            pred_cls = pred
+
+        pred_cls = pred_cls.view(-1).cpu()
+        target = target.view(-1).cpu()
+
+        self.total_correct += (pred_cls == target).sum().item()
+        self.total_pixels += target.numel()
+
+        for c in range(self.num_classes):
+            p_c = (pred_cls == c)
+            t_c = (target == c)
+            self.total_intersection[c] += (p_c & t_c).sum().item()
+            self.total_union[c] += (p_c | t_c).sum().item()
+
+    def get_class_iou(self):
+        ious = []
+        for c in range(self.num_classes):
+            u = self.total_union[c].item()
+            if u == 0:
+                ious.append(float("nan"))
+            else:
+                i = self.total_intersection[c].item()
+                ious.append(i / u)
+        return ious
+
+    def get_miou(self):
+        ious = self.get_class_iou()
+        valid_ious = [iou for iou in ious if not np.isnan(iou)]
+        if len(valid_ious) == 0:
+            return 0.0
+        return float(np.mean(valid_ious))
+
+    def get_pixel_accuracy(self):
+        if self.total_pixels == 0:
+            return 0.0
+        return float(self.total_correct / self.total_pixels)
+
+    def get_absent_classes(self):
+        return [c for c in range(self.num_classes) if self.total_union[c].item() == 0]
+
 
 def compute_iou(pred,target):
 
-    pred = torch.argmax(pred,dim=1)
-    pred = pred.view(-1)
-    target = target.view(-1)
-
-    ious = []
-
-    for c in range(n_classes):
-
-        p = pred==c
-        t = target==c
-
-        intersection = (p & t).sum().float()
-        union = (p | t).sum().float()
-
-        if union==0:
-            ious.append(float("nan"))
-        else:
-            ious.append((intersection/union).cpu().numpy())
-
-    return np.nanmean(ious),ious
+    evaluator = Evaluator(num_classes=n_classes)
+    evaluator.update(pred, target)
+    return evaluator.get_miou(), evaluator.get_class_iou()
 
 
 def compute_pixel_accuracy(pred,target):
 
-    pred = torch.argmax(pred,dim=1)
-
-    return (pred==target).float().mean().cpu().numpy()
+    evaluator = Evaluator(num_classes=n_classes)
+    evaluator.update(pred, target)
+    return evaluator.get_pixel_accuracy()
 
 
 # =========================================================
@@ -325,8 +372,7 @@ def main():
     ])
 
     mask_transform = transforms.Compose([
-        transforms.Resize((h,w),interpolation=transforms.InterpolationMode.NEAREST),
-        transforms.ToTensor()
+        transforms.Resize((h,w),interpolation=transforms.InterpolationMode.NEAREST)
     ])
 
     dataset = MaskDataset(data_dir,transform,mask_transform)
@@ -356,8 +402,7 @@ def main():
 
     print("Model loaded")
 
-    ious = []
-    accs = []
+    evaluator = Evaluator(num_classes=n_classes)
 
     with torch.no_grad():
 
@@ -379,13 +424,9 @@ def main():
                 align_corners=False
             )
 
-            masks_gt = masks.squeeze(1).long()
+            masks_gt = masks.squeeze(1).long() if masks.ndim == 4 else masks.long()
 
-            iou,_ = compute_iou(logits,masks_gt)
-            acc = compute_pixel_accuracy(logits,masks_gt)
-
-            ious.append(iou)
-            accs.append(acc)
+            evaluator.update(logits, masks_gt)
 
             preds = torch.argmax(logits,1)
 
@@ -427,9 +468,27 @@ def main():
                     cv2.cvtColor(dashboard,cv2.COLOR_RGB2BGR)
                 )
 
+    miou = evaluator.get_miou()
+    accuracy = evaluator.get_pixel_accuracy()
+    class_ious = evaluator.get_class_iou()
+
     print("\nEvaluation Results")
-    print("Mean IoU:",np.nanmean(ious))
-    print("Mean Accuracy:",np.mean(accs))
+    print(f"Mean IoU: {miou:.4f}")
+    print(f"Mean Accuracy: {accuracy:.4f}")
+
+    print("\nPer-Class IoU:")
+    for c in range(n_classes):
+        name = class_names[c]
+        iou = class_ious[c]
+        if np.isnan(iou):
+            print(f"  {name:<20}: Absent (omitted from mIoU)")
+        else:
+            print(f"  {name:<20}: {iou:.4f}")
+
+    absent = evaluator.get_absent_classes()
+    if absent:
+        absent_names = [class_names[c] for c in absent]
+        print(f"\nAbsent Terrain Classes ({len(absent)}): {', '.join(absent_names)} (excluded from mIoU)")
 
     print("\nOutputs saved in predictions/")
 
