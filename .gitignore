@@ -4,3 +4,10 @@
 /Offroad_Segmentation_testImages
 /Offroad_Segmentation_Training_Dataset
 /data
+/sample_test_dataset
+/predictions
+*.cache
+*.onnx
+*.engine
+__pycache__/
+.pytest_cache/
