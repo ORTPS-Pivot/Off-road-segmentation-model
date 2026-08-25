@@ -4,3 +4,9 @@
 /Offroad_Segmentation_testImages
 /Offroad_Segmentation_Training_Dataset
 /data
+build/
+install/
+log/
+*.egg-info
+__pycache__/
+.pytest_cache/
