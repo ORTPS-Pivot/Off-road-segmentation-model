@@ -4,3 +4,7 @@
 /Offroad_Segmentation_testImages
 /Offroad_Segmentation_Training_Dataset
 /data
+/dataset_verification_manifest.json
+__pycache__/
+*.py[cod]
+.pytest_cache/

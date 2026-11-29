@@ -132,52 +132,102 @@ Upsampled Segmentation Map
 
 The system detects the following terrain categories.
 
-| ID | Terrain Class  |
-| -- | -------------- |
-| 0  | Background     |
-| 1  | Trees          |
-| 2  | Lush Bushes    |
-| 3  | Dry Grass      |
-| 4  | Dry Bushes     |
-| 5  | Ground Clutter |
-| 6  | Flowers        |
-| 7  | Logs           |
-| 8  | Rocks          |
-| 9  | Landscape      |
-| 10 | Sky            |
+| ID | Raw Mask Value | Terrain Class  |
+| -- | -------------- | -------------- |
+| 0  | `0`            | Background     |
+| 1  | `100`          | Trees          |
+| 2  | `200`          | Lush Bushes    |
+| 3  | `300`          | Dry Grass      |
+| 4  | `500`          | Dry Bushes     |
+| 5  | `550`          | Ground Clutter |
+| 6  | `600`          | Flowers        |
+| 7  | `700`          | Logs           |
+| 8  | `800`          | Rocks          |
+| 9  | `7100`         | Landscape      |
+| 10 | `10000`        | Sky            |
 
-Each pixel in the image is classified into one of these terrain categories.
+Each pixel in raw 16-bit `Segmentation` masks is mapped through `dataset_contract.py` into one of these 11 contiguous class IDs (`0`–`10`) across all active root scripts and legacy `Offroad_Segmentation_Scripts/` scripts.
 
 ---
 
 # Dataset
 
-The model was trained on a simulated off-road segmentation dataset.
-
-Dataset layout:
+The model is trained and evaluated on a simulated off-road segmentation dataset. By default, dataset splits are resolved relative to the repository root (and excluded from Git via `.gitignore`):
 
 ```
-Offroad_Segmentation_Training_Dataset
-│
-├── train
-│   ├── Color_Images
-│   └── Segmentation
-│
-├── val
-│   ├── Color_Images
-│   └── Segmentation
-│
-Offroad_Segmentation_testImages
-│
-├── Color_Images
-└── Segmentation
+<dataset-root>/
+├── Offroad_Segmentation_Training_Dataset/
+│   ├── train/
+│   │   ├── Color_Images/
+│   │   └── Segmentation/
+│   └── val/
+│       ├── Color_Images/
+│       └── Segmentation/
+└── Offroad_Segmentation_testImages/
+    ├── Color_Images/
+    └── Segmentation/
 ```
 
-Dataset statistics:
+Dataset statistics (enforced by default):
 
-Training images: **2857**
-Validation images: **317**
-Test images: **1002**
+- Training pairs (`train`): **2857**
+- Validation pairs (`val`): **317**
+- Test pairs (`test`): **1002**
+
+### Configurable Dataset Root
+
+Store dataset archives anywhere on disk and point the verifier, training, or evaluation scripts to that directory via `--dataset-root` or the `ORTPS_DATASET_ROOT` environment variable:
+
+```bash
+# Via CLI flag
+python verify_dataset.py --dataset-root /path/to/datasets
+python train_segmentation.py --dataset-root /path/to/datasets
+python train_segmentation_deeplabv3.py --dataset-root /path/to/datasets
+python test_segmentation.py --dataset-root /path/to/datasets
+
+# Or via environment variable
+export ORTPS_DATASET_ROOT=/path/to/datasets
+python train_segmentation.py
+```
+
+When working with smaller custom subsets, pass `--allow-custom-counts` explicitly.
+
+---
+
+# Pre-Flight Dataset Verification & Testing
+
+Every training and evaluation script (`train_segmentation.py`, `train_segmentation_deeplabv3.py`, `test_segmentation.py`, and `Offroad_Segmentation_Scripts/*.py`) automatically runs the pre-flight gate before initializing `dinov2_vits14`, `deeplabv3_resnet50`, model checkpoints, or GPU memory.
+
+### Standalone Verifier CLI
+
+Run pre-flight checks directly and write a deterministic JSON manifest (`dataset_verification_manifest.json`):
+
+```bash
+# Verify canonical train (2857), val (317), and test (1002) splits + tracked binaries
+python verify_dataset.py --dataset-root /path/to/datasets
+
+# Verify a custom subset and write manifest to an explicit path
+python verify_dataset.py --dataset-root /path/to/subset --allow-custom-counts --manifest-path /tmp/manifest.json
+
+# Validate tracked binary files (PDF /FlateDecode streams, images, checkpoints) only
+python verify_dataset.py --check-binaries-only
+```
+
+The verifier blocks runs with actionable remediation steps if any check fails:
+- Missing split directories or unsorted/unpaired files between `Color_Images/` and `Segmentation/`
+- Non-canonical split counts (unless `--allow-custom-counts` is provided) or empty splits
+- Unreadable/truncated images or masks, non-2D masks, or mismatched `(width, height)` dimensions
+- Raw mask pixel values outside the 11-class terrain taxonomy (`0`–`10000`)
+- Duplicate images within a split or leaked images across `train`, `val`, and `test` via SHA-256 hashing
+- Corrupted tracked binary streams (such as broken PDF `/FlateDecode` zlib streams)
+
+### Offline Clean-Clone Unit Tests
+
+Run the synthetic `pytest` suite from a clean clone without external dataset zips or network downloads:
+
+```bash
+pytest -v
+```
 
 ---
 
@@ -306,16 +356,21 @@ Potential improvements include:
 # Repository Structure
 
 ```
-project/
+Off-road-segmentation-model/
 │
-├── train_segmentation.py
-├── test_segmentation.py
-├── segmentation_head.pth
+├── dataset_contract.py                   # Shared 11-class taxonomy & path resolver
+├── verify_dataset.py                     # Standalone dataset verifier CLI & pre-flight gate
+├── train_segmentation.py                 # DINOv2 + ConvNeXt segmentation training
+├── train_segmentation_deeplabv3.py       # DeepLabV3-ResNet50 training
+├── test_segmentation.py                  # Evaluation & rover perception dashboard
+├── visualize.py                          # Mask colorization utility
 │
-├── predictions/
+├── Offroad_Segmentation_Scripts/         # Legacy training, evaluation & setup scripts
+├── tests/                                # Offline synthetic pytest suite
 │
-├── dataset/
-│
+├── Offroad_Segmentation_Training_Dataset/ # Extracted train/val splits (gitignored)
+├── Offroad_Segmentation_testImages/       # Extracted test split (gitignored)
+├── predictions/                          # Saved evaluation outputs
 └── README.md
 ```
 

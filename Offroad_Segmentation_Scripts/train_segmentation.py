@@ -4,6 +4,14 @@ Converted from train_mask.ipynb
 Trains a segmentation head on top of DINOv2 backbone
 """
 
+import argparse
+import os
+import sys
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 import torch
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
@@ -14,9 +22,22 @@ import torch.optim as optim
 import torchvision.transforms as transforms
 from PIL import Image
 import cv2
-import os
 import torchvision
 from tqdm import tqdm
+
+from dataset_contract import (
+    N_CLASSES as n_classes,
+    VALUE_MAP as value_map,
+    convert_mask,
+    discover_paired_files,
+    resolve_dataset_paths,
+)
+from verify_dataset import (
+    DatasetVerificationError,
+    add_dataset_cli_args,
+    parse_script_args,
+    run_preflight_gate,
+)
 
 # Set matplotlib to non-interactive backend
 plt.switch_backend('Agg')
@@ -37,32 +58,8 @@ def save_image(img, filename):
 
 
 # ============================================================================
-# Mask Conversion
+# Mask Conversion (imported from shared 11-class dataset_contract)
 # ============================================================================
-
-# Mapping from raw pixel values to new class IDs
-value_map = {
-    0: 0,        # background
-    100: 1,      # Trees
-    200: 2,      # Lush Bushes
-    300: 3,      # Dry Grass
-    500: 4,      # Dry Bushes
-    550: 5,      # Ground Clutter
-    700: 6,      # Logs
-    800: 7,      # Rocks
-    7100: 8,     # Landscape
-    10000: 9     # Sky
-}
-n_classes = len(value_map)
-
-
-def convert_mask(mask):
-    """Convert raw mask values to class IDs."""
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
 
 
 # ============================================================================
@@ -75,7 +72,7 @@ class MaskDataset(Dataset):
         self.masks_dir = os.path.join(data_dir, 'Segmentation')
         self.transform = transform
         self.mask_transform = mask_transform
-        self.data_ids = os.listdir(self.image_dir)
+        self.data_ids = discover_paired_files(data_dir)
 
     def __len__(self):
         return len(self.data_ids)
@@ -132,7 +129,7 @@ class SegmentationHeadConvNeXt(nn.Module):
 # Metrics
 # ============================================================================
 
-def compute_iou(pred, target, num_classes=10, ignore_index=255):
+def compute_iou(pred, target, num_classes=n_classes, ignore_index=255):
     """Compute IoU for each class and return mean IoU."""
     pred = torch.argmax(pred, dim=1)
     pred, target = pred.view(-1), target.view(-1)
@@ -156,7 +153,7 @@ def compute_iou(pred, target, num_classes=10, ignore_index=255):
     return np.nanmean(iou_per_class)
 
 
-def compute_dice(pred, target, num_classes=10, smooth=1e-6):
+def compute_dice(pred, target, num_classes=n_classes, smooth=1e-6):
     """Compute Dice coefficient (F1 Score) per class and return mean Dice Score."""
     pred = torch.argmax(pred, dim=1)
     pred, target = pred.view(-1), target.view(-1)
@@ -180,7 +177,7 @@ def compute_pixel_accuracy(pred, target):
     return (pred_classes == target).float().mean().cpu().numpy()
 
 
-def evaluate_metrics(model, backbone, data_loader, device, num_classes=10, show_progress=True):
+def evaluate_metrics(model, backbone, data_loader, device, num_classes=n_classes, show_progress=True):
     """Evaluate all metrics on a dataset."""
     iou_scores = []
     dice_scores = []
@@ -392,7 +389,22 @@ def save_history_to_file(history, output_dir):
 # Main Training Function
 # ============================================================================
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Legacy Segmentation Training Script (DINOv2 + ConvNeXt head)"
+    )
+    add_dataset_cli_args(parser)
+    args = parse_script_args(parser, argv=argv)
+
+    dataset_paths = resolve_dataset_paths(dataset_root=args.dataset_root)
+    run_preflight_gate(
+        required_splits=("train", "val"),
+        dataset_root=dataset_paths["root"],
+        allow_custom_counts=args.allow_custom_counts,
+        manifest_path=args.manifest_path,
+        check_binaries=args.check_binaries,
+    )
+
     # Configuration
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f"Using device: {device}")
@@ -421,9 +433,9 @@ def main():
         transforms.ToTensor(),
     ])
 
-    # Dataset paths (relative to script location)
-    data_dir = os.path.join(script_dir, '..', 'Offroad_Segmentation_Training_Dataset', 'train')
-    val_dir = os.path.join(script_dir, '..', 'Offroad_Segmentation_Training_Dataset', 'val')
+    # Dataset paths resolved via shared contract
+    data_dir = str(dataset_paths['train'])
+    val_dir = str(dataset_paths['val'])
 
     # Create datasets
     trainset = MaskDataset(data_dir=data_dir, transform=transform, mask_transform=mask_transform)
@@ -586,5 +598,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main(sys.argv[1:])
+    except DatasetVerificationError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)
 

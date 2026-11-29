@@ -4,6 +4,14 @@ Converted from val_mask.ipynb
 Evaluates a trained segmentation head on validation data and saves predictions
 """
 
+import argparse
+import os
+import sys
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 import torch
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
@@ -13,9 +21,24 @@ import matplotlib.pyplot as plt
 import torchvision.transforms as transforms
 from PIL import Image
 import cv2
-import os
-import argparse
 from tqdm import tqdm
+
+from dataset_contract import (
+    CLASS_NAMES as class_names,
+    COLOR_PALETTE as color_palette,
+    N_CLASSES as n_classes,
+    VALUE_MAP as value_map,
+    convert_mask,
+    discover_paired_files,
+    mask_to_color,
+    resolve_dataset_paths,
+)
+from verify_dataset import (
+    DatasetVerificationError,
+    add_dataset_cli_args,
+    parse_script_args,
+    run_preflight_gate,
+)
 
 # Set matplotlib to non-interactive backend
 plt.switch_backend('Agg')
@@ -37,62 +60,8 @@ def save_image(img, filename):
 
 
 # ============================================================================
-# Mask Conversion
+# Mask Conversion (imported from shared 11-class dataset_contract)
 # ============================================================================
-
-# Mapping from raw pixel values to new class IDs
-value_map = {
-    0: 0,        # background
-    100: 1,      # Trees
-    200: 2,      # Lush Bushes
-    300: 3,      # Dry Grass
-    500: 4,      # Dry Bushes
-    550: 5,      # Ground Clutter
-    700: 6,      # Logs
-    800: 7,      # Rocks
-    7100: 8,     # Landscape
-    10000: 9     # Sky
-}
-
-# Class names for visualization
-class_names = [
-    'Background', 'Trees', 'Lush Bushes', 'Dry Grass', 'Dry Bushes',
-    'Ground Clutter', 'Logs', 'Rocks', 'Landscape', 'Sky'
-]
-
-n_classes = len(value_map)
-
-# Color palette for visualization (10 distinct colors)
-color_palette = np.array([
-    [0, 0, 0],        # Background - black
-    [34, 139, 34],    # Trees - forest green
-    [0, 255, 0],      # Lush Bushes - lime
-    [210, 180, 140],  # Dry Grass - tan
-    [139, 90, 43],    # Dry Bushes - brown
-    [128, 128, 0],    # Ground Clutter - olive
-    [139, 69, 19],    # Logs - saddle brown
-    [128, 128, 128],  # Rocks - gray
-    [160, 82, 45],    # Landscape - sienna
-    [135, 206, 235],  # Sky - sky blue
-], dtype=np.uint8)
-
-
-def convert_mask(mask):
-    """Convert raw mask values to class IDs."""
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
-
-
-def mask_to_color(mask):
-    """Convert a class mask to a colored RGB image."""
-    h, w = mask.shape
-    color_mask = np.zeros((h, w, 3), dtype=np.uint8)
-    for class_id in range(n_classes):
-        color_mask[mask == class_id] = color_palette[class_id]
-    return color_mask
 
 
 # ============================================================================
@@ -105,7 +74,7 @@ class MaskDataset(Dataset):
         self.masks_dir = os.path.join(data_dir, 'Segmentation')
         self.transform = transform
         self.mask_transform = mask_transform
-        self.data_ids = os.listdir(self.image_dir)
+        self.data_ids = discover_paired_files(data_dir)
 
     def __len__(self):
         return len(self.data_ids)
@@ -162,7 +131,7 @@ class SegmentationHeadConvNeXt(nn.Module):
 # Metrics
 # ============================================================================
 
-def compute_iou(pred, target, num_classes=10, ignore_index=255):
+def compute_iou(pred, target, num_classes=n_classes, ignore_index=255):
     """Compute IoU for each class and return mean IoU."""
     pred = torch.argmax(pred, dim=1)
     pred, target = pred.view(-1), target.view(-1)
@@ -186,7 +155,7 @@ def compute_iou(pred, target, num_classes=10, ignore_index=255):
     return np.nanmean(iou_per_class), iou_per_class
 
 
-def compute_dice(pred, target, num_classes=10, smooth=1e-6):
+def compute_dice(pred, target, num_classes=n_classes, smooth=1e-6):
     """Compute Dice coefficient (F1 Score) per class and return mean Dice Score."""
     pred = torch.argmax(pred, dim=1)
     pred, target = pred.view(-1), target.view(-1)
@@ -295,22 +264,36 @@ def save_metrics_summary(results, output_dir):
 # Main Validation Function
 # ============================================================================
 
-def main():
+def main(argv=None):
     # Get script directory for default paths
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    
+
     parser = argparse.ArgumentParser(description='Segmentation prediction/inference script')
+    add_dataset_cli_args(parser)
     parser.add_argument('--model_path', type=str, default=os.path.join(script_dir, 'segmentation_head.pth'),
                         help='Path to trained model weights')
-    parser.add_argument('--data_dir', type=str, default=os.path.join(script_dir, '..', 'Offroad_Segmentation_testImages'),
-                        help='Path to validation dataset')
+    parser.add_argument('--data_dir', type=str, default=None,
+                        help='Path to evaluation split directory (defaults to <dataset-root>/Offroad_Segmentation_testImages)')
     parser.add_argument('--output_dir', type=str, default='./predictions',
                         help='Directory to save prediction visualizations')
     parser.add_argument('--batch_size', type=int, default=2,
                         help='Batch size for validation')
     parser.add_argument('--num_samples', type=int, default=5,
                         help='Number of comparison visualizations to save (predictions saved for ALL images)')
-    args = parser.parse_args()
+    args = parse_script_args(parser, argv=argv)
+
+    dataset_paths = resolve_dataset_paths(dataset_root=args.dataset_root)
+    resolved_data_dir = args.data_dir if args.data_dir else str(dataset_paths['test'])
+    split_overrides = {'test': resolved_data_dir} if args.data_dir else None
+
+    run_preflight_gate(
+        required_splits=('test',),
+        dataset_root=dataset_paths['root'],
+        allow_custom_counts=args.allow_custom_counts,
+        manifest_path=args.manifest_path,
+        check_binaries=args.check_binaries,
+        split_dir_overrides=split_overrides,
+    )
 
     # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)
@@ -336,8 +319,8 @@ def main():
     ])
 
     # Create dataset
-    print(f"Loading dataset from {args.data_dir}...")
-    valset = MaskDataset(data_dir=args.data_dir, transform=transform, mask_transform=mask_transform)
+    print(f"Loading dataset from {resolved_data_dir}...")
+    valset = MaskDataset(data_dir=resolved_data_dir, transform=transform, mask_transform=mask_transform)
     val_loader = DataLoader(valset, batch_size=args.batch_size, shuffle=False)
     print(f"Loaded {len(valset)} samples")
 
@@ -426,7 +409,7 @@ def main():
                 data_id = data_ids[i]
                 base_name = os.path.splitext(data_id)[0]
 
-                # Save raw prediction mask (class IDs 0-9)
+                # Save raw prediction mask (class IDs 0-10)
                 pred_mask = predicted_masks[i].cpu().numpy().astype(np.uint8)
                 pred_img = Image.fromarray(pred_mask)
                 pred_img.save(os.path.join(masks_dir, f'{base_name}_pred.png'))
@@ -475,7 +458,7 @@ def main():
 
     print(f"\nPrediction complete! Processed {len(valset)} images.")
     print(f"\nOutputs saved to {args.output_dir}/")
-    print(f"  - masks/           : Raw prediction masks (class IDs 0-9)")
+    print(f"  - masks/           : Raw prediction masks (class IDs 0-10)")
     print(f"  - masks_color/     : Colored prediction masks (RGB)")
     print(f"  - comparisons/     : Side-by-side comparison images ({args.num_samples} samples)")
     print(f"  - evaluation_metrics.txt")
@@ -483,5 +466,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main(sys.argv[1:])
+    except DatasetVerificationError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)
 
