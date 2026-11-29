@@ -3,6 +3,10 @@ Segmentation Test / Evaluation Script
 Runs inference on dataset, evaluates metrics and saves predictions
 """
 
+import argparse
+import os
+import sys
+
 import torch
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
@@ -11,81 +15,24 @@ import torch.nn.functional as F
 import torchvision.transforms as transforms
 from PIL import Image
 import cv2
-import os
 from tqdm import tqdm
 
-# =========================================================
-# CLASS DEFINITIONS
-# =========================================================
-
-value_map = {
-0:0,
-100:1,
-200:2,
-300:3,
-500:4,
-550:5,
-600:6,
-700:7,
-800:8,
-7100:9,
-10000:10
-}
-
-class_names = [
-"Background",
-"Trees",
-"Lush Bushes",
-"Dry Grass",
-"Dry Bushes",
-"Ground Clutter",
-"Flowers",
-"Logs",
-"Rocks",
-"Landscape",
-"Sky"
-]
-
-n_classes = len(value_map)
-
-color_palette = np.array([
-[0,0,0],
-[34,139,34],
-[0,255,0],
-[210,180,140],
-[139,90,43],
-[128,128,0],
-[255,0,255],
-[139,69,19],
-[128,128,128],
-[160,82,45],
-[135,206,235]
-],dtype=np.uint8)
-
-# =========================================================
-# MASK UTILITIES
-# =========================================================
-
-def convert_mask(mask):
-
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr,dtype=np.uint8)
-
-    for raw,new in value_map.items():
-        new_arr[arr==raw] = new
-
-    return Image.fromarray(new_arr)
-
-
-def mask_to_color(mask):
-
-    h,w = mask.shape
-    color_mask = np.zeros((h,w,3),dtype=np.uint8)
-
-    for cls in range(n_classes):
-        color_mask[mask==cls] = color_palette[cls]
-
-    return color_mask
+from dataset_contract import (
+    CLASS_NAMES as class_names,
+    COLOR_PALETTE as color_palette,
+    N_CLASSES as n_classes,
+    VALUE_MAP as value_map,
+    convert_mask,
+    discover_paired_files,
+    mask_to_color,
+    resolve_dataset_paths,
+)
+from verify_dataset import (
+    DatasetVerificationError,
+    add_dataset_cli_args,
+    parse_script_args,
+    run_preflight_gate,
+)
 
 
 # =========================================================
@@ -191,7 +138,8 @@ class MaskDataset(Dataset):
         self.transform = transform
         self.mask_transform = mask_transform
 
-        self.ids = os.listdir(self.image_dir)
+        self.ids = discover_paired_files(data_dir)
+        self.data_ids = self.ids
 
     def __len__(self):
         return len(self.ids)
@@ -295,17 +243,44 @@ def compute_pixel_accuracy(pred,target):
 # MAIN
 # =========================================================
 
-def main():
+def main(argv=None):
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+
+    parser = argparse.ArgumentParser(
+        description="Segmentation Test / Evaluation Script"
+    )
+    add_dataset_cli_args(parser)
+    parser.add_argument(
+        "--model-path",
+        type=str,
+        default=os.path.join(script_dir, "segmentation_head.pth"),
+        help="Path to trained segmentation head checkpoint.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default=os.path.join(script_dir, "predictions"),
+        help="Directory to save predicted masks and overlays.",
+    )
+    args = parse_script_args(parser, argv=argv)
+
+    dataset_paths = resolve_dataset_paths(dataset_root=args.dataset_root)
+    run_preflight_gate(
+        required_splits=("test",),
+        dataset_root=dataset_paths["root"],
+        allow_custom_counts=args.allow_custom_counts,
+        manifest_path=args.manifest_path,
+        check_binaries=args.check_binaries,
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     print("Using device:",device)
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-
-    model_path = os.path.join(script_dir,"segmentation_head.pth")
-    data_dir = os.path.join(script_dir,"Offroad_Segmentation_testImages")
-    output_dir = os.path.join(script_dir,"predictions")
+    model_path = args.model_path
+    data_dir = str(dataset_paths["test"])
+    output_dir = args.output_dir
 
     masks_dir = os.path.join(output_dir,"masks")
     masks_color_dir = os.path.join(output_dir,"masks_color")
@@ -435,4 +410,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main(sys.argv[1:])
+    except DatasetVerificationError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)

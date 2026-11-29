@@ -3,7 +3,9 @@ Segmentation Training Script
 Trains a segmentation head on top of DINOv2 backbone
 """
 
+import argparse
 import os
+import sys
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 import torch
@@ -17,36 +19,19 @@ import cv2
 from tqdm import tqdm
 from torch.amp import autocast, GradScaler
 
-
-# ======================================================================
-# Mask Conversion
-# ======================================================================
-
-value_map = {
-0:0,
-100:1,
-200:2,
-300:3,
-500:4,
-550:5,
-600:6,
-700:7,
-800:8,
-7100:9,
-10000:10
-}
-
-n_classes = len(value_map)
-
-def convert_mask(mask):
-
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr,dtype=np.uint8)
-
-    for raw_value,new_value in value_map.items():
-        new_arr[arr==raw_value] = new_value
-
-    return Image.fromarray(new_arr)
+from dataset_contract import (
+    N_CLASSES as n_classes,
+    VALUE_MAP as value_map,
+    convert_mask,
+    discover_paired_files,
+    resolve_dataset_paths,
+)
+from verify_dataset import (
+    DatasetVerificationError,
+    add_dataset_cli_args,
+    parse_script_args,
+    run_preflight_gate,
+)
 
 
 # ======================================================================
@@ -63,7 +48,7 @@ class MaskDataset(Dataset):
         self.transform = transform
         self.mask_transform = mask_transform
 
-        self.data_ids = os.listdir(self.image_dir)
+        self.data_ids = discover_paired_files(data_dir)
 
     def __len__(self):
         return len(self.data_ids)
@@ -167,7 +152,22 @@ def compute_pixel_accuracy(pred,target):
 # Training
 # ======================================================================
 
-def main():
+def main(argv=None):
+
+    parser = argparse.ArgumentParser(
+        description="Segmentation Training Script (DINOv2 + ConvNeXt head)"
+    )
+    add_dataset_cli_args(parser)
+    args = parse_script_args(parser, argv=argv)
+
+    dataset_paths = resolve_dataset_paths(dataset_root=args.dataset_root)
+    run_preflight_gate(
+        required_splits=("train", "val"),
+        dataset_root=dataset_paths["root"],
+        allow_custom_counts=args.allow_custom_counts,
+        manifest_path=args.manifest_path,
+        check_binaries=args.check_binaries,
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -182,8 +182,8 @@ def main():
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
-    train_dir = os.path.join(script_dir,"Offroad_Segmentation_Training_Dataset","train")
-    val_dir = os.path.join(script_dir,"Offroad_Segmentation_Training_Dataset","val")
+    train_dir = str(dataset_paths["train"])
+    val_dir = str(dataset_paths["val"])
 
     transform = transforms.Compose([
         transforms.Resize((h,w)),
@@ -344,4 +344,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main(sys.argv[1:])
+    except DatasetVerificationError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)

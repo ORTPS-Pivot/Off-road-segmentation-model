@@ -2,6 +2,10 @@
 DeepLabV3 Training Script for Offroad Segmentation
 """
 
+import argparse
+import os
+import sys
+
 import torch
 from torch.utils.data import Dataset, DataLoader
 import torchvision.transforms as transforms
@@ -11,44 +15,23 @@ import torch.nn.functional as F
 import numpy as np
 import matplotlib.pyplot as plt
 from PIL import Image
-import os
 from tqdm import tqdm
 
+from dataset_contract import (
+    N_CLASSES as n_classes,
+    VALUE_MAP as value_map,
+    convert_mask,
+    discover_paired_files,
+    resolve_dataset_paths,
+)
+from verify_dataset import (
+    DatasetVerificationError,
+    add_dataset_cli_args,
+    parse_script_args,
+    run_preflight_gate,
+)
+
 plt.switch_backend("Agg")
-
-# ======================================
-# CLASS DEFINITIONS
-# ======================================
-
-value_map = {
-0:0,
-100:1,
-200:2,
-300:3,
-500:4,
-550:5,
-600:6,
-700:7,
-800:8,
-7100:9,
-10000:10
-}
-
-n_classes = len(value_map)
-
-# ======================================
-# MASK CONVERSION
-# ======================================
-
-def convert_mask(mask):
-
-    arr = np.array(mask)
-    new_arr = np.zeros_like(arr,dtype=np.uint8)
-
-    for raw,new in value_map.items():
-        new_arr[arr==raw] = new
-
-    return Image.fromarray(new_arr)
 
 # ======================================
 # DATASET
@@ -64,7 +47,8 @@ class MaskDataset(Dataset):
         self.transform = transform
         self.mask_transform = mask_transform
 
-        self.ids = os.listdir(self.image_dir)
+        self.ids = discover_paired_files(data_dir)
+        self.data_ids = self.ids
 
     def __len__(self):
         return len(self.ids)
@@ -167,7 +151,22 @@ def generate_report(history,output_dir):
 # TRAINING
 # ======================================
 
-def main():
+def main(argv=None):
+
+    parser = argparse.ArgumentParser(
+        description="DeepLabV3 Training Script for Offroad Segmentation"
+    )
+    add_dataset_cli_args(parser)
+    args = parse_script_args(parser, argv=argv)
+
+    dataset_paths = resolve_dataset_paths(dataset_root=args.dataset_root)
+    run_preflight_gate(
+        required_splits=("train", "val"),
+        dataset_root=dataset_paths["root"],
+        allow_custom_counts=args.allow_custom_counts,
+        manifest_path=args.manifest_path,
+        check_binaries=args.check_binaries,
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -175,17 +174,8 @@ def main():
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
-    train_dir = os.path.join(
-        script_dir,
-        "Offroad_Segmentation_Training_Dataset",
-        "train"
-    )
-
-    val_dir = os.path.join(
-        script_dir,
-        "Offroad_Segmentation_Training_Dataset",
-        "val"
-    )
+    train_dir = str(dataset_paths["train"])
+    val_dir = str(dataset_paths["val"])
 
     output_dir = os.path.join(script_dir,"deeplab_training")
 
@@ -350,4 +340,8 @@ def main():
 # ======================================
 
 if __name__ == "__main__":
-    main()
+    try:
+        main(sys.argv[1:])
+    except DatasetVerificationError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)

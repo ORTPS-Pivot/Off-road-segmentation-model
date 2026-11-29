@@ -18,8 +18,8 @@ IF "%CONDA_PREFIX%"=="" (
 
 
 :: Install the required packages
-echo Installing PyTorch, Torchvision, CUDA 11.8, and Ultralytics...
-conda install -c pytorch -c nvidia -c conda-forge pytorch torchvision pytorch-cuda=11.8 ultralytics -y && pip install opencv-contrib-python && pip install tqdm
+echo Installing PyTorch, Torchvision, CUDA 11.8, Ultralytics, and validation/test packages...
+conda install -c pytorch -c nvidia -c conda-forge pytorch torchvision pytorch-cuda=11.8 ultralytics -y && pip install opencv-contrib-python tqdm pytest pillow numpy matplotlib
 
 
 echo Environment setup complete. You can now run your code in the 'EDU' environment.
